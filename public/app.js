@@ -471,34 +471,6 @@ async function recordClaim(tweetId) {
             headers: {
                 "Content-Type": "application/json"
             },
-           body: JSON.stringify({ tweetId: String(tweetId) })
-        });
-
-        const data = await response.json();
-
-        if (!response.ok || !data.ok) {
-            throw new Error(data.message || "Could not save claim.");
-        }
-
-        return data;
-    } catch (error) {
-        console.error("Claim-save request failed:", error);
-
-        return {
-            ok: false,
-            reason: "claim_save_failed"
-        };
-    }
-}
-
-
-async function recordClaim(tweetId) {
-    try {
-        const response = await fetch("/claim", {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json"
-            },
             body: JSON.stringify({ tweetId: String(tweetId) })
         });
 
@@ -944,107 +916,142 @@ function displayLinks(restoredState) {
             li.appendChild(skipBtn);
 
 
-    li.addEventListener("click", async function handler() {
-    if (li.classList.contains("locked")) return;
+            li.addEventListener("click", async function handler() {
+                if (li.classList.contains("locked")) return;
+                if (li.dataset.claimed === "true") return;
+                if (li.dataset.busy === "true") return;
 
-    const tweetId = extractTweetId(pair.link);
+                const tweetId = extractTweetId(pair.link);
 
-    if (!tweetId) {
-        alert("Invalid X link format.");
-        return;
-    }
+                if (!tweetId) {
+                    statusText.textContent = "Invalid X link format.";
+                    return;
+                }
 
-    const isAndroid = /Android/i.test(navigator.userAgent);
+                const markClaimed = () => {
+                    pair.claimed = true;
+                    li.dataset.claimed = "true";
+                    linkText.textContent = `${pair.link} ✓ claimed`;
+                    statusText.textContent = "claimed";
 
-    if (isAndroid) {
-    // Open a new tab immediately while the click is still active.
-    const xTab = window.open("about:blank", "_blank");
+                    tag.remove();
+                    skipBtn.remove();
+                    li.querySelector(".replied-btn")?.remove();
+                    li.classList.add("claimed");
+                    li.removeEventListener("click", handler);
 
-    // Copy the AI reply.
-    const copied = await copyReplyText(pair.comment || "");
+                    registerClaim();
+                };
 
-    if (!copied) {
-        if (xTab) xTab.close();
-        statusText.textContent =
-            "Copy failed. Please copy the reply manually.";
-        return;
-    }
+                // Opens a tab while the tap still counts as a user action.
+                // No "noopener" feature: with it, window.open always returns
+                // null and a blocked popup can't be detected.
+                const openTab = url => {
+                    const tab = window.open(url, "_blank");
+                    if (tab) {
+                        try { tab.opener = null; } catch {}
+                    }
+                    return tab;
+                };
 
-    if (!xTab) {
-        statusText.textContent =
-            "Popup blocked. Allow popups for YAPASSIST and try again.";
-        return;
-    }
+                const isAndroid = /Android/i.test(navigator.userAgent);
 
-    xTab.opener = null;
-    xTab.location.href = pair.link;
+                if (isAndroid) {
+                    // Android: the X app ignores in_reply_to, so copy the
+                    // reply and open the original post instead.
+                    // Start the copy BEFORE opening the tab: once the tab
+                    // opens, this page loses focus and Chrome blocks
+                    // clipboard writes.
+                    const copyPromise = copyReplyText(pair.comment || "");
 
-    statusText.textContent =
-        "Copied ✓ Open the post and paste your reply.";
+                    // Open the post URL directly (not about:blank + redirect)
+                    // so Android can hand it to the X app.
+                    const xTab = openTab(pair.link);
+                    const copied = await copyPromise;
 
-    // Only record the claim after the user confirms replying.
-    const repliedBtn = document.createElement("button");
-    repliedBtn.type = "button";
-    repliedBtn.className = "retry-btn";
-    repliedBtn.textContent = "I replied";
+                    if (!xTab) {
+                        statusText.textContent = copied
+                            ? "Reply copied, but the popup was blocked. Allow popups for YAPASSIST and tap again."
+                            : "Popup blocked. Allow popups for YAPASSIST and tap again.";
+                        return;
+                    }
 
-    repliedBtn.addEventListener("click", async event => {
-        event.stopPropagation();
+                    statusText.textContent = copied
+                        ? "Copied ✓ Paste it as a reply, then tap \"I replied\". Tap the row again to reopen."
+                        : "Couldn't copy. Copy the reply below by hand, then tap \"I replied\".";
 
-        repliedBtn.disabled = true;
-        repliedBtn.textContent = "Saving...";
+                    if (!copied) {
+                        statusText.textContent += ` Reply: ${pair.comment || ""}`;
+                    }
 
-        const result = await recordClaim(tweetId);
+                    // Only record the claim after the user confirms replying.
+                    // Tapping the row again just reopens the post.
+                    if (!li.querySelector(".replied-btn")) {
+                        const repliedBtn = document.createElement("button");
+                        repliedBtn.type = "button";
+                        repliedBtn.className = "retry-btn replied-btn";
+                        repliedBtn.textContent = "I replied";
 
-        if (!result || !result.ok) {
-            repliedBtn.disabled = false;
-            repliedBtn.textContent = "I replied";
-            statusText.textContent =
-                "Couldn't save the claim. Try again.";
-            return;
+                        repliedBtn.addEventListener("click", async event => {
+                            event.stopPropagation();
+
+                            repliedBtn.disabled = true;
+                            repliedBtn.textContent = "Saving...";
+
+                            const result = await recordClaim(tweetId);
+
+                            if (!result || !result.ok) {
+                                repliedBtn.disabled = false;
+                                repliedBtn.textContent = "I replied";
+                                statusText.textContent =
+                                    "Couldn't save the claim. Try again.";
+                                return;
+                            }
+
+                            markClaimed();
+                        });
+
+                        li.appendChild(repliedBtn);
+                    }
+                    return;
+                }
+
+                // iPhone and desktop: the reply intent keeps the reply
+                // context, so open it and record the claim.
+                const replyUrl = pair.replyUrl ||
+                    `https://x.com/intent/tweet?in_reply_to=` +
+                    `${encodeURIComponent(tweetId)}&text=` +
+                    `${encodeURIComponent(pair.comment || "")}`;
+
+                // If the reply window already opened and only the save
+                // failed, a second tap just retries the save.
+                if (!pair.replyOpened) {
+                    const replyTab = openTab(replyUrl);
+
+                    if (!replyTab) {
+                        statusText.textContent =
+                            "Popup blocked. Allow popups for YAPASSIST and tap again.";
+                        return;
+                    }
+
+                    pair.replyOpened = true;
+                }
+
+                li.dataset.busy = "true";
+                statusText.textContent = "Saving claim...";
+
+                const result = await recordClaim(tweetId);
+                li.dataset.busy = "false";
+
+                if (!result || !result.ok) {
+                    statusText.textContent =
+                        "Reply window opened, but the claim didn't save. Tap to retry saving.";
+                    return;
+                }
+
+                markClaimed();
+            });
         }
-
-        pair.claimed = true;
-        li.dataset.claimed = "true";
-        linkText.textContent = `${pair.link} ✓ claimed`;
-        statusText.textContent = "claimed";
-
-        tag.remove();
-        skipBtn.remove();
-        repliedBtn.remove();
-        li.classList.add("claimed");
-        li.removeEventListener("click", handler);
-
-        registerClaim();
-    });
-
-    li.appendChild(repliedBtn);
-    li.removeEventListener("click", handler);
-    return;
-}
-
-    // Preserve the existing reply-intent flow on iPhone and desktop.
-    const replyUrl = pair.replyUrl ||
-        `https://x.com/intent/tweet?in_reply_to=` +
-        `${encodeURIComponent(tweetId)}&text=` +
-        `${encodeURIComponent(pair.comment || "")}`;
-
-    window.open(replyUrl, "_blank", "noopener,noreferrer");
-
-    pair.claimed = true;
-    li.dataset.claimed = "true";
-    linkText.textContent = `${pair.link} ✓ claimed`;
-    statusText.textContent = "claimed";
-
-    tag.remove();
-    skipBtn.remove();
-    li.classList.add("claimed");
-    li.removeEventListener("click", handler);
-
-    registerClaim();
-    recordClaim(tweetId);
-});
-       }
 
         linkList.appendChild(li);
         liElements[index] = li;
