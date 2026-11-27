@@ -2,7 +2,6 @@
 require("dotenv").config();
 
 const express = require("express");
-const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const session = require("express-session");
@@ -226,92 +225,8 @@ const JOB_TTL_MS = 60 * 60 * 1000;     // Retain completed jobs for 1 hour
 const jobs = new Map();
 
 // ============================================================
-// EXISTING JSON STORAGE
+// SETTINGS / CLAIM ROUTES (Google auth + Neon)
 // ============================================================
-
-const DATA_FILE = path.join(__dirname, "data.json");
-
-function loadData() {
-  try {
-    const data = JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
-    if (!data.users) data.users = {};
-    if (!data.claims) data.claims = {};
-    return data;
-  } catch {
-    return { users: {}, claims: {} };
-  }
-}
-
-function saveData(data) {
-  fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2));
-}
-
-function normalizeUsername(raw) {
-  return String(raw || "")
-    .trim()
-    .toLowerCase()
-    .replace(/^@/, "");
-}
-
-function authenticate(usernameInput, pinInput) {
-  const username = normalizeUsername(usernameInput);
-  const pin = String(pinInput || "").trim();
-  const data = loadData();
-  const user = data.users[username];
-
-  // This intentionally preserves the existing Phase 1 auth design.
-  // Replace with hashed credentials and sessions in Phase 2.
-  return username && user && user.pin === pin
-    ? { username, user }
-    : null;
-}
-
-// ============================================================
-// EXISTING LOGIN / SETTINGS / CLAIM ROUTES
-// ============================================================
-
-app.post("/auth", (req, res) => {
-  const username = normalizeUsername(req.body.username);
-  const pin = String(req.body.pin || "").trim();
-
-  if (!username) {
-    return res.status(400).json({ ok: false, reason: "missing_username" });
-  }
-  if (!/^\d{4,6}$/.test(pin)) {
-    return res.status(400).json({ ok: false, reason: "invalid_pin" });
-  }
-
-  const data = loadData();
-  const existing = data.users[username];
-
-  if (!existing) {
-    data.users[username] = {
-      pin,
-      batchSize: 10,
-      cooldownSeconds: 30,
-    };
-    saveData(data);
-    return res.json({
-      ok: true,
-      created: true,
-      settings: data.users[username],
-    });
-  }
-
-  if (existing.pin !== pin) {
-    return res.status(401).json({ ok: false, reason: "wrong_pin" });
-  }
-
-  return res.json({
-    ok: true,
-    created: false,
-    settings: {
-      batchSize: existing.batchSize,
-      cooldownSeconds: existing.cooldownSeconds,
-    },
-  });
-});
-
 
 app.post("/settings", requireAuth, async (req, res) => {
   const { batchSize, cooldownSeconds } = req.body;

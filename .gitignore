@@ -4,3 +4,6 @@ node_modules/
 .env.*
 !.env.example
 .vercel
+
+# local data, never commit
+data.json
