@@ -149,7 +149,7 @@ if (logoutBtn) {
             loginPanel.style.display = "block";
         } catch (error) {
             console.error("Logout failed:", error);
-            alert("Couldn't log out. Please try again.");
+            showToast("Couldn't log out. Please try again.");
         }
     });
 }
@@ -491,6 +491,88 @@ async function recordClaim(tweetId) {
 }
 
 
+async function removeClaim(tweetId) {
+    try {
+        const response = await fetch("/unclaim", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ tweetId: String(tweetId) })
+        });
+
+        const data = await response.json().catch(() => ({}));
+        return { ok: response.ok && data.ok };
+    } catch (error) {
+        console.error("Undo request failed:", error);
+        return { ok: false };
+    }
+}
+
+// ============================================================
+// TOASTS
+// ============================================================
+
+function showToast(message, type = "info") {
+    let stack = document.getElementById("toast-stack");
+
+    if (!stack) {
+        stack = document.createElement("div");
+        stack.id = "toast-stack";
+        document.body.appendChild(stack);
+    }
+
+    const toast = document.createElement("div");
+    toast.className = `toast toast-${type}`;
+    toast.textContent = message;
+    stack.appendChild(toast);
+
+    setTimeout(() => {
+        toast.classList.add("toast-out");
+        setTimeout(() => toast.remove(), 300);
+    }, 2600);
+}
+
+// Undo button shown on claimed rows. Removes the claim from history and
+// puts the row back in the queue. It does not delete a reply already
+// posted on X.
+function makeUndoButton(pair, tweetId) {
+    const undoBtn = document.createElement("button");
+    undoBtn.type = "button";
+    undoBtn.className = "undo-btn";
+    undoBtn.textContent = "Undo";
+    undoBtn.title = "Put this post back in the queue";
+
+    undoBtn.addEventListener("click", async event => {
+        event.stopPropagation();
+
+        undoBtn.disabled = true;
+        undoBtn.textContent = "Undoing...";
+
+        const result = await removeClaim(tweetId);
+
+        if (!result.ok) {
+            undoBtn.disabled = false;
+            undoBtn.textContent = "Undo";
+            showToast("Couldn't undo. Try again.", "error");
+            return;
+        }
+
+        pair.claimed = false;
+        pair.replyOpened = false;
+
+        if (claimsInBatch > 0) claimsInBatch--;
+
+        if (batchLocked && claimsInBatch < getBatchSize()) {
+            batchLocked = false;
+            cooldownUntil = 0;
+        }
+
+        displayLinks(preservePacingState());
+        showToast("Undone. Post is back in the queue.");
+    });
+
+    return undoBtn;
+}
+
 async function checkSharedClaims(tweetIds) {
     if (!Array.isArray(tweetIds) || tweetIds.length === 0) {
         return {};
@@ -630,17 +712,17 @@ async function pollGenerationJob(jobId) {
 if (generateBtn) {
     generateBtn.addEventListener("click", async () => {
         if (!extractedLinks.length) {
-            alert("No links extracted yet!");
+            showToast("No links extracted yet!");
             return;
         }
 
         if (!currentUser.id) {
-    alert("Please sign in with Google again.");
+    showToast("Please sign in with Google again.");
     return;
 }
 
         if (activeGenerationJobId) {
-            alert("A generation job is already running.");
+            showToast("A generation job is already running.");
             return;
         }
 
@@ -680,7 +762,7 @@ if (generateBtn) {
                     "post(s) already marked as replied to."
                 );
 
-                alert(
+                showToast(
                     `Skipped ${skipped.length} tweet(s) you've already replied to.`
                 );
 
@@ -735,12 +817,12 @@ const createResponse = await fetch("/jobs", {
                 );
 
                 if (job.failed > 0) {
-                    alert(
+                    showToast(
                         `Generated ${job.completed} of ${job.total} replies. ` +
                         `${job.failed} failed. Use Retry on failed rows.`
                     );
                 } else if (skipped.length) {
-                    alert(
+                    showToast(
                         `Generated ${job.completed} replies. ` +
                         `Skipped ${skipped.length} already-claimed post(s).`
                     );
@@ -750,7 +832,7 @@ const createResponse = await fetch("/jobs", {
             console.error("YAPASSIST generation failed:", error);
 
             setGenerationStatus(`Generation error: ${error.message}`);
-            alert(error.message || "Generation failed.");
+            showToast(error.message || "Generation failed.");
         } finally {
             activeGenerationJobId = null;
             generateBtn.disabled = false;
@@ -790,6 +872,7 @@ function displayLinks(restoredState) {
     linkCommentPairs.forEach((pair, index) => {
         const li = document.createElement("li");
         li.className = "link-row p-3 flex items-center gap-2";
+        li.style.setProperty("--i", index);
 
         const linkText = document.createElement("span");
         linkText.className = "truncate flex-1";
@@ -901,6 +984,7 @@ function displayLinks(restoredState) {
 
             li.appendChild(linkText);
             li.appendChild(statusText);
+            li.appendChild(makeUndoButton(pair, extractTweetId(pair.link)));
         } else {
             // ----------------------------------------------------
             // ACTIVE ROW
@@ -937,10 +1021,12 @@ function displayLinks(restoredState) {
                     tag.remove();
                     skipBtn.remove();
                     li.querySelector(".replied-btn")?.remove();
-                    li.classList.add("claimed");
+                    li.classList.add("claimed", "just-claimed");
                     li.removeEventListener("click", handler);
+                    li.appendChild(makeUndoButton(pair, tweetId));
 
                     registerClaim();
+                    showToast("Claimed ✓", "success");
                 };
 
                 // Opens a tab while the tap still counts as a user action.
@@ -1068,13 +1154,43 @@ if (extractBtn) {
     extractBtn.addEventListener("click", () => {
         extractedLinks = extractLinks(linksInput.value);
 
-        alert(`Extracted ${extractedLinks.length} links.`);
+        showToast(
+            extractedLinks.length
+                ? `Extracted ${extractedLinks.length} link${extractedLinks.length === 1 ? "" : "s"}.`
+                : "No X links found in that text.",
+            extractedLinks.length ? "success" : "error"
+        );
     });
 }
 
 // ============================================================
 // CLEAR INPUT
 // ============================================================
+
+const pasteLinksBtn = document.getElementById("paste-links");
+
+if (pasteLinksBtn) {
+    pasteLinksBtn.addEventListener("click", async () => {
+        try {
+            const text = await navigator.clipboard.readText();
+
+            if (!text || !text.trim()) {
+                showToast("Clipboard is empty.", "error");
+                return;
+            }
+
+            const current = linksInput.value.trim();
+            linksInput.value = current ? `${current}\n${text.trim()}` : text.trim();
+
+            const found = extractLinks(linksInput.value).length;
+            showToast(`Pasted. ${found} X link${found === 1 ? "" : "s"} in the box.`, "success");
+        } catch (error) {
+            // Some browsers block clipboard reads; fall back to manual paste.
+            linksInput.focus();
+            showToast("Clipboard blocked. Long-press the box and tap Paste.", "error");
+        }
+    });
+}
 
 if (clearLinksInputBtn) {
     clearLinksInputBtn.addEventListener("click", () => {
