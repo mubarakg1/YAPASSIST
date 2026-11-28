@@ -548,24 +548,30 @@ function showToast(message, type = "info") {
 // Undo button shown on claimed rows. Removes the claim from history and
 // puts the row back in the queue. It does not delete a reply already
 // posted on X.
+const UNDO_ICON =
+    '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" ' +
+    'stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-15-6.7L3 13"/></svg>';
+
 function makeUndoButton(pair, tweetId) {
     const undoBtn = document.createElement("button");
     undoBtn.type = "button";
     undoBtn.className = "undo-btn";
-    undoBtn.textContent = "Undo";
-    undoBtn.title = "Put this post back in the queue";
+    undoBtn.innerHTML = UNDO_ICON;
+    undoBtn.title = "Undo: put this post back in the queue";
+    undoBtn.setAttribute("aria-label", "Undo claim");
 
     undoBtn.addEventListener("click", async event => {
         event.stopPropagation();
 
         undoBtn.disabled = true;
-        undoBtn.textContent = "Undoing...";
+        undoBtn.classList.add("spinning");
 
         const result = await removeClaim(tweetId);
 
         if (!result.ok) {
             undoBtn.disabled = false;
-            undoBtn.textContent = "Undo";
+            undoBtn.classList.remove("spinning");
             showToast("Couldn't undo. Try again.", "error");
             return;
         }
@@ -1069,12 +1075,9 @@ function displayLinks(restoredState) {
                     const xTab = openTab(pair.link);
                     const copied = await copyPromise;
 
-                    if (!xTab) {
-                        statusText.textContent = copied
-                            ? "Reply copied, but the popup was blocked. Allow popups for YAPASSIST and tap again."
-                            : "Popup blocked. Allow popups for YAPASSIST and tap again.";
-                        return;
-                    }
+                    // xTab is null when the X app takes over the link, so a
+                    // null here is not treated as a failure.
+                    void xTab;
 
                     statusText.textContent = copied
                         ? "Copied ✓ Paste it as a reply, then tap \"I replied\". Tap the row again to reopen."
@@ -1126,14 +1129,10 @@ function displayLinks(restoredState) {
                 // If the reply window already opened and only the save
                 // failed, a second tap just retries the save.
                 if (!pair.replyOpened) {
-                    const replyTab = openTab(replyUrl);
-
-                    if (!replyTab) {
-                        statusText.textContent =
-                            "Popup blocked. Allow popups for YAPASSIST and tap again.";
-                        return;
-                    }
-
+                    // On iPhone the X app takes over the link and the browser
+                    // reports no window, so don't treat that as blocked. If
+                    // the reply didn't go through, the undo arrow fixes it.
+                    openTab(replyUrl);
                     pair.replyOpened = true;
                 }
 
