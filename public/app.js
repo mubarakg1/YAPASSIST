@@ -338,16 +338,30 @@ function preservePacingState() {
 function extractLinks(text) {
     if (!text) return [];
 
+    // Accepts links with or without https://, plus www., mobile. and
+    // fixup mirrors (fxtwitter, vxtwitter, fixupx), e.g.
+    //   x.com/user/status/123
+    //   https://twitter.com/user/status/123?s=20
+    //   mobile.x.com/i/web/status/123
     const urlRegex =
-        /https?:\/\/(?:www\.)?(?:x\.com|twitter\.com)\/[^\s)]+/gi;
+        /(?<![\w.@/])(?:https?:\/\/)?(?:www\.|mobile\.)?(?:x|twitter|fxtwitter|vxtwitter|fixupx|fixvx)\.com\/((?:[A-Za-z0-9_]{1,15}|i\/web))\/status(?:es)?\/(\d{3,30})/gi;
 
-    const matches = text.match(urlRegex) || [];
+    const seen = new Set();
+    const links = [];
 
-    const cleaned = matches
-        .map(url => url.replace(/[.,)\]}]+$/g, ""))
-        .filter(url => /\/status\/\d{3,30}/i.test(url));
+    for (const match of text.matchAll(urlRegex)) {
+        // x.com/i/web/status/ID becomes x.com/i/status/ID (valid on X).
+        const handle = match[1].toLowerCase() === "i/web" ? "i" : match[1];
+        const tweetId = match[2];
 
-    return [...new Set(cleaned)];
+        // Same post pasted twice in different formats counts once.
+        if (seen.has(tweetId)) continue;
+        seen.add(tweetId);
+
+        links.push(`https://x.com/${handle}/status/${tweetId}`);
+    }
+
+    return links;
 }
 
 function extractTweetId(link) {
