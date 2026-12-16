@@ -225,6 +225,47 @@ const JOB_TTL_MS = 60 * 60 * 1000;     // Retain completed jobs for 1 hour
 // Phase 2 should move job state to Redis or PostgreSQL.
 const jobs = new Map();
 
+// Hard ceiling on replies per user per day (rolling 24 hours).
+// Volume is what gets accounts flagged, so this is enforced on the server,
+// not just in the browser. Change with the DAILY_REPLY_CAP env var.
+const DAILY_REPLY_CAP = (() => {
+  const value = parseInt(process.env.DAILY_REPLY_CAP, 10);
+  return Number.isFinite(value) && value > 0 ? value : 40;
+})();
+
+// New nullable columns for the reply / quote / skip suggestion.
+// Safe to run on every boot; older code simply ignores them.
+pool
+  .query(
+    `ALTER TABLE job_items
+       ADD COLUMN IF NOT EXISTS suggested_action text,
+       ADD COLUMN IF NOT EXISTS action_reason text`
+  )
+  .catch((error) => {
+    console.error("job_items migration failed:", error.message);
+  });
+
+async function repliesInLastDay(userId) {
+  const result = await pool.query(
+    `SELECT COUNT(*)::int AS count
+     FROM claims
+     WHERE user_id = $1
+       AND claimed_at > NOW() - INTERVAL '24 hours'`,
+    [userId]
+  );
+  return result.rows[0].count;
+}
+
+app.get("/daily-usage", requireAuth, async (req, res) => {
+  try {
+    const count = await repliesInLastDay(req.user.id);
+    return res.json({ ok: true, count, cap: DAILY_REPLY_CAP });
+  } catch (error) {
+    console.error("Daily usage check failed:", error.message);
+    return res.status(500).json({ ok: false, reason: "usage_check_failed" });
+  }
+});
+
 // ============================================================
 // SETTINGS / CLAIM ROUTES (Google auth + Neon)
 // ============================================================
@@ -320,6 +361,17 @@ app.post("/claim", requireAuth, async (req, res) => {
   }
 
   try {
+    const used = await repliesInLastDay(req.user.id);
+
+    if (used >= DAILY_REPLY_CAP) {
+      return res.status(429).json({
+        ok: false,
+        reason: "daily_cap",
+        count: used,
+        cap: DAILY_REPLY_CAP,
+      });
+    }
+
     await pool.query(
       `INSERT INTO claims (user_id, tweet_id, claimed_at)
        VALUES ($1, $2, NOW())
@@ -628,8 +680,10 @@ const replySchema = {
         properties: {
           id: { type: "STRING" },
           comment: { type: "STRING" },
+          action: { type: "STRING", enum: ["reply", "quote", "skip"] },
+          reason: { type: "STRING" },
         },
-        required: ["id", "comment"],
+        required: ["id", "comment", "action", "reason"],
       },
     },
   },
@@ -758,7 +812,15 @@ async function callGemini(items, variationSeed) {
       // Ignore duplicate IDs and prevent one result overwriting another.
       if (!validated.has(item.id)) {
         const cleaned = cleanReply(item.comment);
-        if (cleaned) validated.set(item.id, cleaned);
+        if (cleaned) {
+          validated.set(item.id, {
+            comment: cleaned,
+            action: ["reply", "quote", "skip"].includes(item.action)
+              ? item.action
+              : "reply",
+            reason: String(item.reason || "").trim().slice(0, 140),
+          });
+        }
       }
     }
 
@@ -829,6 +891,8 @@ function publicJobFromRows(jobRow, itemRows) {
     comment: row.reply_text,
     replyUrl: row.reply_url,
     error: row.error_message,
+    action: row.suggested_action || "reply",
+    actionReason: row.action_reason || "",
     attempts: row.attempts,
     readOk: Boolean(row.tweet_text),
   }));
@@ -906,6 +970,8 @@ async function persistJob(job) {
       reply_url: item.replyUrl || null,
       attempts: item.attempts || 0,
       error_message: item.error || null,
+      suggested_action: item.action || null,
+      action_reason: item.actionReason || null,
     }));
 
     await client.query(
@@ -916,6 +982,8 @@ async function persistJob(job) {
            reply_url = x.reply_url,
            attempts = x.attempts,
            error_message = x.error_message,
+           suggested_action = x.suggested_action,
+           action_reason = x.action_reason,
            updated_at = NOW()
        FROM jsonb_to_recordset($1::jsonb) AS x(
          tweet_id text,
@@ -924,7 +992,9 @@ async function persistJob(job) {
          reply_text text,
          reply_url text,
          attempts integer,
-         error_message text
+         error_message text,
+         suggested_action text,
+         action_reason text
        )
        WHERE ji.job_id = $2
          AND ji.tweet_id = x.tweet_id`,
@@ -1043,11 +1113,14 @@ const readStageStartedAt = Date.now();
           const missing = [];
 
           for (const item of pending) {
-            const comment = replies.get(String(item.id));
+            const result = replies.get(String(item.id));
+            const comment = result?.comment;
             const state = job.items.get(item.id);
 
             if (comment) {
               state.comment = comment;
+              state.action = result.action;
+              state.actionReason = result.reason;
               state.status = "completed";
               state.replyUrl =
                `https://x.com/intent/tweet?in_reply_to=${
@@ -1332,7 +1405,8 @@ app.post("/generate-reply", requireAuth, async (req, res) => {
       crypto.randomUUID()
     );
 
-    const comment = replies.get(id);
+    const result = replies.get(id);
+    const comment = result?.comment;
 
     if (!comment) {
       return res.status(502).json({
@@ -1341,7 +1415,12 @@ app.post("/generate-reply", requireAuth, async (req, res) => {
       });
     }
 
-    return res.json({ ok: true, comment });
+    return res.json({
+      ok: true,
+      comment,
+      action: result.action,
+      actionReason: result.reason,
+    });
   } catch (error) {
     console.error("Single Gemini reply failed:", error.message);
     return res.status(502).json({

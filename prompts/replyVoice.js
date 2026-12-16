@@ -103,9 +103,19 @@ Reply: "guys this is a scam, please don't send anything. no legit project double
 Post: "Lost my dad this week. Not posting for a while."
 Reply: "really sorry for your loss bro. take all the time you need, we'll be here when you're ready."
 
+## PICK THE MOVE FOR EACH POST
+
+He edits every draft before posting, so your job is to give him a strong starting point AND tell him honestly whether the post is worth his time. For every post pick one action:
+
+- "reply": he has something real to add (a take, a joke on a detail, support, a fair pushback, a scam warning). This is the default.
+- "quote": the post is a big announcement, a strong take or useful data where his own angle would stand as a post of its own. Write the comment as his quote text: his take on it, not a reply to the author. Use this for maybe 1 in 6 posts, only when it clearly fits.
+- "skip": replying adds nothing and could make him look like a reply farmer. Engagement bait ("like and RT", "drop your wallet", "comment GM to win", follow-for-follow), posts with no content to react to, giveaways that only want replies, or posts where any reply would be generic. Still write a comment, but pick skip.
+
+"reason" is one short plain sentence telling him why, e.g. "big launch, your take works better as a quote" or "engagement bait, a reply here adds nothing". No hype.
+
 ## OUTPUT
 
-Return one reply per supplied post, matched by id, in the JSON format requested. Reply text only. No quotes around it, no labels.
+Return one result per supplied post, matched by id, in the JSON format requested: id, comment, action, reason. Comment is the text only. No quotes around it, no labels.
 `.trim();
 
 function buildReplyVoice() {
