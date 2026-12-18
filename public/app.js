@@ -42,7 +42,6 @@ let currentUser = {
 };
 
 function showLoggedIn(user) {
-    loadDailyUsage();
     currentUser = {
         id: user.id,
         email: user.email,
@@ -209,62 +208,6 @@ async function copyReplyText(text) {
     return copied;
 }
 // ============================================================
-// DAILY CAP + "MAKE IT YOURS" EDIT CHECK
-// ============================================================
-
-let dailyUsage = { count: 0, cap: 40, loaded: false };
-
-async function loadDailyUsage() {
-    try {
-        const response = await fetch("/daily-usage");
-        const data = await response.json();
-        if (response.ok && data.ok) {
-            dailyUsage = { count: data.count, cap: data.cap, loaded: true };
-        }
-    } catch (error) {
-        console.warn("Could not load daily usage.", error);
-    }
-}
-
-function dailyCapReached() {
-    return dailyUsage.loaded && dailyUsage.count >= dailyUsage.cap;
-}
-
-function normalizeForEdit(text) {
-    return String(text || "").toLowerCase().replace(/\s+/g, " ").trim();
-}
-
-function editDistance(a, b) {
-    const prev = new Array(b.length + 1);
-    for (let j = 0; j <= b.length; j++) prev[j] = j;
-
-    for (let i = 1; i <= a.length; i++) {
-        let diag = prev[0];
-        prev[0] = i;
-        for (let j = 1; j <= b.length; j++) {
-            const temp = prev[j];
-            prev[j] = Math.min(
-                prev[j] + 1,
-                prev[j - 1] + 1,
-                diag + (a[i - 1] === b[j - 1] ? 0 : 1)
-            );
-            diag = temp;
-        }
-    }
-    return prev[b.length];
-}
-
-// The draft is only a starting point. Posting unlocks once the user has
-// changed it enough that it is their reply, not the AI's.
-function editProgress(draft, text) {
-    const a = normalizeForEdit(draft);
-    const b = normalizeForEdit(text);
-    const needed = Math.max(8, Math.min(20, Math.ceil(a.length * 0.2)));
-    const changed = b ? editDistance(a, b) : 0;
-    return { changed, needed, ok: b.length > 0 && changed >= needed };
-}
-
-// ============================================================
 // PACING CONTROLS
 // ============================================================
 
@@ -337,14 +280,9 @@ function updatePacingUI() {
             if (overrideCooldownBtn) overrideCooldownBtn.disabled = true;
 
             pacingStatus.textContent =
-                `${claimsInBatch} of ${size} replies sent` +
-                (dailyUsage.loaded
-                    ? ` · ${dailyUsage.count}/${dailyUsage.cap} today`
-                    : "");
+                `${claimsInBatch} of ${size} replies sent`;
 
-            pacingStatus.style.color = dailyCapReached()
-                ? "var(--danger)"
-                : "var(--teal)";
+            pacingStatus.style.color = "var(--teal)";
         }
     }
 
@@ -510,7 +448,7 @@ async function generateAIReply(tweetText) {
         throw new Error(data.message || data.reason || "Failed to generate reply");
     }
 
-    return data;
+    return data.comment;
 }
 
 // ============================================================
@@ -553,13 +491,8 @@ async function recordClaim(tweetId) {
         const data = await response.json();
 
         if (!response.ok || !data.ok) {
-            if (data.reason === "daily_cap") {
-                return data;
-            }
             throw new Error(data.message || "Could not record claim.");
         }
-
-        if (dailyUsage.loaded) dailyUsage.count++;
 
         return data;
     } catch (error) {
@@ -712,9 +645,6 @@ function addFinishedJobItems(job) {
                 link: item.url,
                 tweetText: item.tweetText || "",
                 comment: item.comment,
-                draft: item.comment,
-                action: item.action || "reply",
-                actionReason: item.actionReason || "",
                 replyUrl: item.replyUrl,
                 source: "AI",
                 claimed: false,
@@ -969,18 +899,11 @@ function displayLinks(restoredState) {
 
         const tag = document.createElement("span");
         tag.className = "tag";
-        const action = pair.action || "reply";
-        const tagStyles = {
-            failed: ["Failed", "rgba(239, 68, 68, 0.18)", "#f87171"],
-            reply: ["Reply", "rgba(168, 85, 247, 0.18)", "#c084fc"],
-            quote: ["Quote it", "rgba(63, 167, 150, 0.18)", "#3fa796"],
-            skip: ["Skip?", "rgba(138, 143, 152, 0.18)", "#8a8f98"]
-        };
-        const [tagLabel, tagBg, tagColor] =
-            tagStyles[pair.failed ? "failed" : action] || tagStyles.reply;
-        tag.textContent = tagLabel;
-        tag.style.background = tagBg;
-        tag.style.color = tagColor;
+        tag.textContent = pair.failed ? "Failed" : "AI";
+        tag.style.background = pair.failed
+            ? "rgba(239, 68, 68, 0.18)"
+            : "rgba(168, 85, 247, 0.18)";
+        tag.style.color = pair.failed ? "#f87171" : "#c084fc";
 
         const statusText = document.createElement("span");
         statusText.className = "text-xs";
@@ -1027,8 +950,7 @@ function displayLinks(restoredState) {
                         throw new Error("Could not read this X post.");
                     }
 
-                    const generated = await generateAIReply(tweetText);
-                    const comment = generated?.comment;
+                    const comment = await generateAIReply(tweetText);
 
                     if (!comment) {
                         throw new Error("Gemini did not return a reply.");
@@ -1038,9 +960,6 @@ function displayLinks(restoredState) {
                         id: tweetId,
                         link: pair.link,
                         comment,
-                        draft: comment,
-                        action: generated.action || "reply",
-                        actionReason: generated.actionReason || "",
                         source: "AI",
                         claimed: false,
                         failed: false,
@@ -1089,218 +1008,147 @@ function displayLinks(restoredState) {
         } else {
             // ----------------------------------------------------
             // ACTIVE ROW
-            // Tapping opens an editor. The AI text is a draft only:
-            // Reply / Quote unlock once the user has made it their own.
             // ----------------------------------------------------
 
             li.dataset.claimed = "false";
-            li.classList.add("flex-wrap");
             linkText.textContent = pair.link;
-            statusText.textContent =
-                action === "skip" ? "probably skip" : "tap to edit";
-
-            if (action === "skip") li.classList.add("suggest-skip");
+            statusText.textContent = "active";
 
             li.appendChild(linkText);
             li.appendChild(tag);
             li.appendChild(statusText);
             li.appendChild(skipBtn);
 
-            const tweetId = extractTweetId(pair.link);
-            if (typeof pair.draft !== "string") pair.draft = pair.comment || "";
 
-            const panel = document.createElement("div");
-            panel.className = "draft-panel";
-            panel.hidden = !pair.editorOpen;
-            panel.addEventListener("click", event => event.stopPropagation());
+            li.addEventListener("click", async function handler() {
+                if (li.classList.contains("locked")) return;
+                if (li.dataset.claimed === "true") return;
+                if (li.dataset.busy === "true") return;
 
-            if (pair.tweetText) {
-                const post = document.createElement("p");
-                post.className = "draft-post";
-                post.textContent = pair.tweetText.length > 280
-                    ? `${pair.tweetText.slice(0, 280)}...`
-                    : pair.tweetText;
-                panel.appendChild(post);
-            }
+                const tweetId = extractTweetId(pair.link);
 
-            if (pair.actionReason) {
-                const reason = document.createElement("p");
-                reason.className = "draft-reason";
-                const label = { reply: "Reply", quote: "Quote it", skip: "Skip" }[action];
-                reason.textContent = `${label}: ${pair.actionReason}`;
-                panel.appendChild(reason);
-            }
-
-            const input = document.createElement("textarea");
-            input.className = "draft-input";
-            input.rows = 3;
-            input.maxLength = 280;
-            input.value = pair.comment || "";
-            panel.appendChild(input);
-
-            const hint = document.createElement("p");
-            hint.className = "draft-hint";
-            panel.appendChild(hint);
-
-            const actions = document.createElement("div");
-            actions.className = "draft-actions";
-
-            const replyBtn = document.createElement("button");
-            replyBtn.type = "button";
-            replyBtn.className = "retry-btn";
-            replyBtn.textContent = "Reply";
-
-            const quoteBtn = document.createElement("button");
-            quoteBtn.type = "button";
-            quoteBtn.className = "retry-btn";
-            quoteBtn.textContent = "Quote";
-
-            actions.appendChild(replyBtn);
-            actions.appendChild(quoteBtn);
-            panel.appendChild(actions);
-            li.appendChild(panel);
-
-            const refreshEditState = () => {
-                const progress = editProgress(pair.draft, input.value);
-                const capped = dailyCapReached();
-                replyBtn.disabled = !progress.ok || capped;
-                quoteBtn.disabled = !progress.ok || capped;
-
-                if (capped) {
-                    hint.textContent =
-                        `Daily limit reached (${dailyUsage.cap}). Come back tomorrow.`;
-                    hint.style.color = "var(--danger)";
-                } else if (progress.ok) {
-                    hint.textContent = `${input.value.length}/280 · it's yours now ✓`;
-                    hint.style.color = "var(--teal)";
-                } else {
-                    hint.textContent =
-                        "Make it yours: rewrite the draft in your own words before posting " +
-                        `(${progress.changed}/${progress.needed} changed).`;
-                    hint.style.color = "var(--muted)";
-                }
-            };
-
-            input.addEventListener("input", () => {
-                pair.comment = input.value;
-                refreshEditState();
-            });
-            refreshEditState();
-
-            const openTab = url => {
-                const tab = window.open(url, "_blank");
-                if (tab) {
-                    try { tab.opener = null; } catch {}
-                }
-                return tab;
-            };
-
-            const markClaimed = () => {
-                pair.claimed = true;
-                pair.editorOpen = false;
-                registerClaim();
-                showToast("Posted ✓", "success");
-                displayLinks(preservePacingState());
-                liElements[index]?.classList.add("just-claimed");
-            };
-
-            const saveClaim = async button => {
-                button.disabled = true;
-                const original = button.textContent;
-                button.textContent = "Saving...";
-
-                const result = await recordClaim(tweetId);
-
-                if (result?.reason === "daily_cap") {
-                    dailyUsage = { count: result.count, cap: result.cap, loaded: true };
-                    button.textContent = original;
-                    refreshEditState();
-                    showToast("Daily limit reached. Come back tomorrow.", "error");
-                    return;
-                }
-
-                if (!result || !result.ok) {
-                    button.disabled = false;
-                    button.textContent = original;
-                    hint.textContent = "Couldn't save it. Try again.";
-                    hint.style.color = "var(--danger)";
-                    return;
-                }
-
-                markClaimed();
-            };
-
-            // After opening X, the user confirms they actually posted.
-            const showConfirm = label => {
-                actions.querySelector(".replied-btn")?.remove();
-                const confirmBtn = document.createElement("button");
-                confirmBtn.type = "button";
-                confirmBtn.className = "retry-btn replied-btn";
-                confirmBtn.textContent = label;
-                confirmBtn.addEventListener("click", () => saveClaim(confirmBtn));
-                actions.appendChild(confirmBtn);
-            };
-
-            const post = async mode => {
                 if (!tweetId) {
-                    hint.textContent = "Invalid X link format.";
-                    return;
-                }
-                if (dailyCapReached()) {
-                    refreshEditState();
+                    statusText.textContent = "Invalid X link format.";
                     return;
                 }
 
-                const text = input.value.trim();
+                const markClaimed = () => {
+                    pair.claimed = true;
+                    li.dataset.claimed = "true";
+                    linkText.textContent = `${pair.link} ✓ claimed`;
+                    statusText.textContent = "claimed";
+
+                    tag.remove();
+                    skipBtn.remove();
+                    li.querySelector(".replied-btn")?.remove();
+                    li.classList.add("claimed", "just-claimed");
+                    li.removeEventListener("click", handler);
+                    li.appendChild(makeUndoButton(pair, tweetId));
+
+                    registerClaim();
+                    showToast("Claimed ✓", "success");
+                };
+
+                // Opens a tab while the tap still counts as a user action.
+                // No "noopener" feature: with it, window.open always returns
+                // null and a blocked popup can't be detected.
+                const openTab = url => {
+                    const tab = window.open(url, "_blank");
+                    if (tab) {
+                        try { tab.opener = null; } catch {}
+                    }
+                    return tab;
+                };
+
                 const isAndroid = /Android/i.test(navigator.userAgent);
-
-                if (mode === "quote") {
-                    // Copy first: once the tab opens, this page loses focus
-                    // and Chrome blocks clipboard writes.
-                    const copyPromise = copyReplyText(`${text}\n\n${pair.link}`);
-                    openTab(
-                        "https://x.com/intent/tweet?text=" +
-                        encodeURIComponent(`${text}\n\n${pair.link}`)
-                    );
-                    await copyPromise;
-                    hint.textContent =
-                        "Quote opened (text also copied). Post it, then tap \"I posted\".";
-                    hint.style.color = "var(--muted)";
-                    showConfirm("I posted");
-                    return;
-                }
 
                 if (isAndroid) {
                     // Android: the X app ignores in_reply_to, so copy the
                     // reply and open the original post instead.
-                    const copyPromise = copyReplyText(text);
-                    openTab(pair.link);
+                    // Start the copy BEFORE opening the tab: once the tab
+                    // opens, this page loses focus and Chrome blocks
+                    // clipboard writes.
+                    const copyPromise = copyReplyText(pair.comment || "");
+
+                    // Open the post URL directly (not about:blank + redirect)
+                    // so Android can hand it to the X app.
+                    const xTab = openTab(pair.link);
                     const copied = await copyPromise;
 
-                    hint.textContent = copied
-                        ? "Copied ✓ Paste it as a reply, then tap \"I replied\"."
-                        : "Couldn't copy. Copy your text above by hand, then tap \"I replied\".";
-                    hint.style.color = "var(--muted)";
-                    showConfirm("I replied");
+                    // xTab is null when the X app takes over the link, so a
+                    // null here is not treated as a failure.
+                    void xTab;
+
+                    statusText.textContent = copied
+                        ? "Copied ✓ Paste it as a reply, then tap \"I replied\". Tap the row again to reopen."
+                        : "Couldn't copy. Copy the reply below by hand, then tap \"I replied\".";
+
+                    if (!copied) {
+                        statusText.textContent += ` Reply: ${pair.comment || ""}`;
+                    }
+
+                    // Only record the claim after the user confirms replying.
+                    // Tapping the row again just reopens the post.
+                    if (!li.querySelector(".replied-btn")) {
+                        const repliedBtn = document.createElement("button");
+                        repliedBtn.type = "button";
+                        repliedBtn.className = "retry-btn replied-btn";
+                        repliedBtn.textContent = "I replied";
+
+                        repliedBtn.addEventListener("click", async event => {
+                            event.stopPropagation();
+
+                            repliedBtn.disabled = true;
+                            repliedBtn.textContent = "Saving...";
+
+                            const result = await recordClaim(tweetId);
+
+                            if (!result || !result.ok) {
+                                repliedBtn.disabled = false;
+                                repliedBtn.textContent = "I replied";
+                                statusText.textContent =
+                                    "Couldn't save the claim. Try again.";
+                                return;
+                            }
+
+                            markClaimed();
+                        });
+
+                        li.appendChild(repliedBtn);
+                    }
                     return;
                 }
 
-                // iPhone and desktop: the reply intent keeps the reply context.
-                openTab(
-                    "https://x.com/intent/tweet?in_reply_to=" +
-                    `${encodeURIComponent(tweetId)}&text=${encodeURIComponent(text)}`
-                );
-                await saveClaim(replyBtn);
-            };
+                // iPhone and desktop: the reply intent keeps the reply
+                // context, so open it and record the claim.
+                const replyUrl = pair.replyUrl ||
+                    `https://x.com/intent/tweet?in_reply_to=` +
+                    `${encodeURIComponent(tweetId)}&text=` +
+                    `${encodeURIComponent(pair.comment || "")}`;
 
-            replyBtn.addEventListener("click", () => post("reply"));
-            quoteBtn.addEventListener("click", () => post("quote"));
+                // If the reply window already opened and only the save
+                // failed, a second tap just retries the save.
+                if (!pair.replyOpened) {
+                    // On iPhone the X app takes over the link and the browser
+                    // reports no window, so don't treat that as blocked. If
+                    // the reply didn't go through, the undo arrow fixes it.
+                    openTab(replyUrl);
+                    pair.replyOpened = true;
+                }
 
-            li.addEventListener("click", () => {
-                if (li.classList.contains("locked")) return;
-                pair.editorOpen = panel.hidden;
-                panel.hidden = !panel.hidden;
-                if (!panel.hidden) input.focus();
+                li.dataset.busy = "true";
+                statusText.textContent = "Saving claim...";
+
+                const result = await recordClaim(tweetId);
+                li.dataset.busy = "false";
+
+                if (!result || !result.ok) {
+                    statusText.textContent =
+                        "Reply window opened, but the claim didn't save. Tap to retry saving.";
+                    return;
+                }
+
+                markClaimed();
             });
         }
 

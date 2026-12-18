@@ -306,17 +306,6 @@
       @media (prefers-reduced-motion: reduce) {
         *, *::before, *::after { animation: none !important; transition: none !important; }
       }
-      /* Edit-before-post panel */
-      .draft-panel { flex-basis: 100%; margin-top: 10px; cursor: default; }
-      .draft-panel[hidden] { display: none; }
-      .draft-post { font-size: 12px; color: var(--muted); border-left: 2px solid var(--border); padding-left: 8px; margin-bottom: 8px; white-space: pre-wrap; }
-      .draft-reason { font-size: 12px; color: var(--teal); margin-bottom: 8px; }
-      .draft-input { width: 100%; min-height: 76px; padding: 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); font-size: 14px; resize: vertical; }
-      .draft-input:focus { outline: none; border-color: var(--teal); }
-      .draft-hint { font-size: 12px; margin: 6px 0 8px; }
-      .draft-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-      .draft-actions .retry-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-      .link-row.suggest-skip > span { opacity: 0.6; }
     </style>
   </head>
   <body class="min-h-screen p-4 flex flex-col items-center">
